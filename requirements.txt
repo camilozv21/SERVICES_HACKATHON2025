@@ -1,0 +1,12 @@
+functions-framework==3.*
+Flask==3.*
+requests
+pandas
+numpy
+tensorflow-cpu
+scikit-learn
+h5py
+lightkurve
+astropy
+astroquery
+google-cloud-storage
