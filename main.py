@@ -1,5 +1,5 @@
 import functions_framework
-from flask import jsonify
+from flask import Flask, jsonify, request
 import requests
 import pandas as pd
 import numpy as np
@@ -7,10 +7,10 @@ from lightkurve import search_lightcurve
 from tensorflow.keras.models import load_model
 from sklearn.preprocessing import LabelEncoder
 from google.cloud import storage
+
 # -----------------------------
 # CONFIGURACIÓN
 # -----------------------------
-
 CLASSES = ["APC", "FP", "FA", "CP"]
 
 def download_model(bucket_name, source_blob_name, destination_file_name):
@@ -34,11 +34,9 @@ def get_lightcurves(obj_id, source, n_points=5000):
         elif source == "PS":  # Planet Search (TOI)
             search = search_lightcurve(obj_id, mission="TESS", author="TESS-SPOC", cadence="long")
         else:
-            #print(f"⚠️ Fuente desconocida: {source}")
             return []
 
         if len(search) == 0:
-            #print(f"⚠️ No se encontró curva para {obj_id}")
             return []
 
         # Descargar todas las curvas
@@ -92,60 +90,48 @@ def predict_objects(obj_ids, source):
 
     return results
 
+app = Flask(__name__)
+
 # Healthcheck
-@functions_framework.http
+# @functions_framework.http
 
-def predict_lightcurve(request):
-    """Entry point de Cloud Run"""
-    path = request.path
+@app.route("/get_data", methods=["POST"])
+def get_data():
+    # Se obtienen parámetros
+    body = request.get_json(silent=True) or {}
+    print("BODY:", body)
 
-    if path == "/train":
-        return jsonify({"status": "ok"})
+    consulta = body.get("query")
+    fuente = body.get("source")
+    opt_ft = body.get("optional_filters", [])
 
-    elif path == "/get_data":
-        # Se obtienen parámetros
-        body = request.get_json(silent=True) or {}
-        print("BODY:", body)
+    print("Consulta:", consulta)
+    print("Source:", fuente)
+    print("Optional Filters:", opt_ft)
+    
+    # Se realiza llamado a API 
+    call = f"https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query={consulta}&format=json"
+    print(call)
+    response = requests.get(call)
+    # Se valida response
+    if response.status_code == 200:
+        response = response.json() 
+        df_response = pd.DataFrame(response)
 
-        consulta = body.get("query")
-        fuente = body.get("source")
-        #N_POINTS = body.get("npoints")
-        opt_ft = body.get("optional_filters", [])
-
-        print("Consulta:", consulta)
-        print("Source:", fuente)
-        print("Optional Filters:", opt_ft)
-        
-        # Se realiza llamado a API 
-        call = f"https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query={consulta}&format=json"
-        print(call)
-        response = requests.get(call)
-        # Se valida response
-        if response.status_code == 200:
-            response = response.json() 
-            df_response = pd.DataFrame(response)
-
-            if fuente == 'PS':
-                obj_ids = df_response['pl_name']
-            else:
-                obj_ids = df_response['tid']
-            print(obj_ids)
-            print('list', obj_ids.to_list())
-            print('str', obj_ids.astype(str).to_list())
-            predictions = predict_objects(obj_ids.astype(str).to_list(), fuente)
-            print('predict', predictions)
-            #df_response['predictions'] = predictions
-            
-            return jsonify(df_response.to_dict(orient="records"))
+        if fuente == 'PS':
+            obj_ids = df_response['pl_name']
         else:
-            return jsonify({"Status": "No records"})
-
-    elif path == "/predict":
-        data = request.get_json(silent=True) or {}
-        result = {"prediction": "exoplanet_detected", "input": data}
-        return jsonify(result)
-
+            obj_ids = df_response['tid']
+        print(obj_ids)
+        print('list', obj_ids.to_list())
+        print('str', obj_ids.astype(str).to_list())
+        predictions = predict_objects(obj_ids.astype(str).to_list(), fuente)
+        print('predict', predictions)
+        #df_response['predictions'] = predictions
+        
+        return jsonify(df_response.to_dict(orient="records"))
     else:
-        return jsonify({"error": "Not Found"}), 404
+        return jsonify({"Status": "No records"})
 
-
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8080)
